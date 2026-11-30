@@ -1,0 +1,216 @@
+# RoomSweep
+
+**A hidden camera sweep for a hotel room, a rental or an unfamiliar bathroom.**
+Point your phone at the room, walk it slowly across the things a camera hides in,
+and RoomSweep beeps and buzzes when something in the view looks like a lens.
+
+Android app, Kotlin, no accounts, no analytics, no network permission used for
+tracking. It works offline.
+
+---
+
+## Start with the honest part
+
+You asked for something that scans nearby devices and finds cameras. I have to
+be straight with you about what a phone can and cannot do, because a safety tool
+that oversells itself is worse than no tool at all.
+
+| What you might expect | What is actually true |
+| :--- | :--- |
+| Detect any camera nearby by scanning | No. A hidden camera is a passive optical device. It emits nothing to detect. There is no radio signal to find. |
+| Detect cameras on Wi-Fi | Partly. Only cameras on the same network, and only if they answer. A hidden camera usually is not on the network at all. |
+| Know which direction the camera is | Yes, for the optical methods. The direction comes from the camera's field of view, not from radio direction finding. |
+| Beep when you turn toward it | Yes, and that is exactly how this app works. |
+
+So RoomSweep is built around the three methods that genuinely work from a phone,
+and it tells you which one produced an alert.
+
+## The three sweeps
+
+**1. IR lens sweep (the main one).** Most hidden cameras need to see in the dark,
+so they ring the lens with infrared LEDs. Your eye cannot see 850 or 940 nm, but
+many phone sensors still register it, and it shows up as a small clipped bright
+patch, often violet or white. Darken the room, start the sweep, turn slowly. The
+app finds compact bright clusters, ignores lamps and windows, and beeps faster as
+the cluster grows, which means you are closer and pointing at it.
+
+**2. Torch glint sweep.** Turn the torch on and sweep across air vents, smoke
+detectors, alarm clocks, mirrors, USB chargers and picture frames. Glass reflects
+the torch straight back at you like a cat's eye. The app looks for a tight
+specular glint, which fabric, plastic and painted walls do not produce.
+
+**3. Magnetic sweep.** Camera modules, their ribbon cables, and nearby speakers
+distort the Earth's magnetic field. Walk the phone flat across a wall and watch
+for a jump of tens of microtesla. This is the noisiest method: fridges, door
+frames, metal studs and phone cases all set it off. Use it to find places worth
+looking at with the lens sweep, never as an answer on its own.
+
+**4. Network sweep (opt in).** Tries the ports cameras and recorders listen on
+(554, 8554, 37777, 34567, 8000, 80, 443, 8080) across your current subnet. An
+open RTSP port is a strong hint that a camera is at that address. It only sees
+devices on the network you are already joined to, it cannot read MAC addresses
+without root so it cannot name the vendor, and it will never find a camera that
+is not on the network. It asks for confirmation every time because scanning a
+network you do not own can be illegal.
+
+## What it will not do
+
+- It will not find a camera behind a wall, inside a mirror, or in a sealed object
+  with no visible lens or IR ring.
+- It will not prove a room is clean. Absence of a beep is not proof of absence.
+- It will not crack, connect to, or disable anything it finds.
+- It is not a substitute for a dedicated RF detector for wireless transmitters.
+
+If you find something, do not touch it, photograph it in place, and report it to
+the property and, if you want it on record, the police.
+
+## Build it
+
+There is no prebuilt APK in this repository. The environment that wrote this code
+had no Android SDK, so **the APK has not been generated here**. Do not trust any
+claim otherwise. Build it yourself in one of two ways.
+
+### Android Studio
+
+1. Open the project folder.
+2. Let Gradle sync. Accept the SDK 36 platform install if prompted.
+3. Run on a phone with USB debugging on, or use **Build, Build APK(s)**.
+
+### Command line
+
+```bash
+# from the project root
+./gradlew test              # unit tests
+./gradlew assembleDebug     # debug APK
+```
+
+Windows uses `gradlew.bat` instead of `./gradlew`. The debug APK lands at
+`app/build/outputs/apk/debug/app-debug.apk`. Check the real output path from the
+Gradle log rather than assuming it.
+
+Requirements: JDK 17, Android SDK platform 36, Gradle wrapper 9.3.1 (included),
+AGP 9.1.1, Kotlin 2.2.10, minSdk 24 (Android 7.0).
+
+### Signed release
+
+The release build is unsigned unless you provide a key. Never commit the key.
+
+```bash
+keytool -genkeypair -v -keystore roomsweep-release.jks \
+  -alias roomsweep -keyalg RSA -keysize 4096 -validity 10000
+
+export KEYSTORE_PATH="$PWD/roomsweep-release.jks"
+export STORE_PASSWORD='your-store-password'
+export KEY_PASSWORD='your-key-password'
+export KEY_ALIAS='roomsweep'
+./gradlew assembleRelease
+```
+
+Back the `.jks` file up somewhere you control. If you lose it you cannot update an
+installed app with a new key, only publish a new listing.
+
+### CI
+
+`ci/github-actions-ci.yml` builds, tests and lints on every push, and uploads the
+debug APK as a downloadable artifact. Copy it to `.github/workflows/ci.yml` to
+switch it on.
+
+## Install on a phone
+
+1. Move `app-debug.apk` to the phone (USB, a cloud drive you trust, or `adb push`).
+2. Open it from the Files app.
+3. Allow that one app to install unknown apps when Android asks.
+4. Review the permissions, then install.
+
+Or over USB:
+
+```bash
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+## How to actually sweep a room
+
+1. Turn the lights off and close the curtains. Let your eyes adjust for a minute.
+2. Open RoomSweep and grant the camera permission.
+3. Start the **IR lens** sweep. Turn a full circle slowly, phone held at chest
+   height, then sweep high and low. Watch for the box and the beep.
+4. Turn the lights on and run the **Torch glint** sweep over anything with a
+   hole, a lens, a mesh or a reflective face: smoke detectors, air vents, alarm
+   clocks, chargers, picture frames, mirrors, shower heads.
+5. Use **Magnetic** on walls and the backs of furniture.
+6. Only if you are on your own network, use **Network**.
+
+Best targets for a hidden camera: smoke detectors, alarm clocks, air vents,
+phone chargers, picture frames, lamps, tissue boxes, and anything facing the bed
+or the shower.
+
+## Permissions
+
+| Permission | Why |
+| :--- | :--- |
+| `CAMERA` | The lens and glint sweeps are camera based |
+| `INTERNET` | The optional network sweep |
+| `VIBRATE` | Haptic feedback |
+
+No location permission, no storage permission, no analytics, no ads. The app has
+no server. Nothing leaves the phone.
+
+## Project layout
+
+```
+app/src/main/java/com/rookjpg/roomsweep/
+  MainActivity.kt          one screen, four sweep modes, all UI built in code
+  lens/LensAnalyzer.kt     per frame bright cluster detection, IR and glint modes
+  lens/DetectionOverlay.kt draws the candidate box over the preview
+  sensors/MagneticMonitor.kt magnetometer baseline and anomaly detection
+  net/LanScanner.kt        subnet discovery and camera port probe
+  alert/Alerts.kt          beep, double beep and haptics
+app/src/test/java/com/rookjpg/roomsweep/LanScannerTest.kt
+```
+
+## Known limitations
+
+- The candidate box is approximate. It accounts for 90 degree sensor rotation,
+  not for lens distortion or the exact preview crop.
+- IR sensitivity varies by phone. Some sensors filter infrared hard and the IR
+  sweep will see almost nothing. Test your phone with a TV remote: point the
+  remote at the camera and press a button. If you see the LED flashing on screen,
+  the IR sweep will work on that phone.
+- Bright rooms defeat the IR sweep. That is a physics limit, not a bug.
+- The magnetometer is noisy by nature.
+- The network sweep cannot identify vendors and cannot see off network cameras.
+- Locked to portrait, because the overlay mapping is simpler and more reliable
+  that way.
+
+## Delivery summary
+
+Following the required summary format from the Android APK skillset:
+
+| Field | Value |
+| :--- | :--- |
+| App name | RoomSweep |
+| Package / application ID | `com.rookjpg.roomsweep` (debug builds add `.debug`) |
+| Version | 1.0 (versionCode 1) |
+| Minimum Android version | 7.0, API 24 |
+| Build type | debug, and release when you supply your own key |
+| Artifact | APK, **not generated in this environment** |
+| Artifact path | `app/build/outputs/apk/debug/app-debug.apk` after you build |
+| Build result | Not run here. Run `./gradlew assembleDebug` or the CI job |
+| Device / emulator test | Not performed. Needs a physical phone with a real camera |
+| Permissions requested | CAMERA, INTERNET, VIBRATE |
+| Known limitations | See the section above |
+| Install steps | See "Install on a phone" above |
+
+I have not installed this on a device and cannot claim it runs. The unit tests
+cover the network helper; everything camera and sensor related needs a real phone
+to verify.
+
+## Legal
+
+Use this on spaces you have a right to check: your room, your rental, your
+bathroom. Do not use the network sweep on a network you do not own or have
+written permission to test. Do not use the app to surveil other people.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
