@@ -42,7 +42,7 @@ import kotlin.math.abs
  */
 class MainActivity : ComponentActivity() {
 
-    private val background = Color.parseColor("#FF07090C")
+    private val bgColor = Color.parseColor("#FF07090C")
     private val muted = Color.parseColor("#FF9AA4B2")
     private val accent = Color.parseColor("#FF38E1B0")
     private val alertRed = Color.parseColor("#FFFF3B30")
@@ -113,7 +113,7 @@ class MainActivity : ComponentActivity() {
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(background)
+            setBackgroundColor(bgColor)
         }
 
         root.addView(
@@ -185,7 +185,7 @@ class MainActivity : ComponentActivity() {
             text = label
             isAllCaps = false
             textSize = 13f
-            setTextColor(background)
+            setTextColor(bgColor)
             setBackgroundColor(accent)
             setOnClickListener { action() }
         }
@@ -290,7 +290,7 @@ class MainActivity : ComponentActivity() {
         // A bigger candidate fills more of the frame, which means it is closer,
         // so the beeps come faster. That is the "turn toward it" feedback.
         val normalised = (areaFraction / 0.06f).coerceIn(0f, 1f)
-        val interval = (700L - (normalised * 560L)).coerceAtLeast(140L)
+        val interval = (700L - (normalised * 560f).toLong()).coerceAtLeast(140L)
 
         if (now - lastBeepAt >= interval) {
             lastBeepAt = now

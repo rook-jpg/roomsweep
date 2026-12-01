@@ -64,11 +64,23 @@ network you do not own can be illegal.
 If you find something, do not touch it, photograph it in place, and report it to
 the property and, if you want it on record, the police.
 
-## Build it
+## Download it
 
-There is no prebuilt APK in this repository. The environment that wrote this code
-had no Android SDK, so **the APK has not been generated here**. Do not trust any
-claim otherwise. Build it yourself in one of two ways.
+A **debug APK is built and attached to the release**:
+
+https://github.com/rook-jpg/roomsweep/releases/latest
+
+Download `roomsweep-1.0-debug.apk`, open it on the phone, allow that one app to
+install unknown apps, and install. Debug builds carry the `.debug` suffix on the
+package name so they can sit next to a release build without conflicting.
+
+It is debug signed, which is fine for personal use and testing. It is not a Play
+Store artifact.
+
+## Build it yourself
+
+To build from source, either open the folder in Android Studio, or use the
+command line below.
 
 ### Android Studio
 
@@ -193,17 +205,17 @@ Following the required summary format from the Android APK skillset:
 | Version | 1.0 (versionCode 1) |
 | Minimum Android version | 7.0, API 24 |
 | Build type | debug, and release when you supply your own key |
-| Artifact | APK, **not generated in this environment** |
-| Artifact path | `app/build/outputs/apk/debug/app-debug.apk` after you build |
-| Build result | Not run here. Run `./gradlew assembleDebug` or the CI job |
-| Device / emulator test | Not performed. Needs a physical phone with a real camera |
+| Artifact | APK, built and verified, attached to the GitHub release |
+| Artifact path | `app/build/outputs/apk/debug/app-debug.apk`, 4.7 MB, `roomsweep-1.0-debug.apk` in the release |
+| Build result | `BUILD SUCCESSFUL` with JDK 17, AGP 9.1.1, Gradle 9.3.1, build-tools 36.1.0, compileSdk 36.1 |
+| Device / emulator test | **Not performed.** No phone or emulator was available, so launch stability and the sensor behaviour on real hardware are unverified |
 | Permissions requested | CAMERA, INTERNET, VIBRATE |
 | Known limitations | See the section above |
 | Install steps | See "Install on a phone" above |
 
-I have not installed this on a device and cannot claim it runs. The unit tests
-cover the network helper; everything camera and sensor related needs a real phone
-to verify.
+The unit tests (3 of them, all passing) cover the network helper only. Everything
+camera and sensor related needs a real phone to verify, and that has not been
+done. Treat the first run as a test, not as a finished product.
 
 ## Legal
 
