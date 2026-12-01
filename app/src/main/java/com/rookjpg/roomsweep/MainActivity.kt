@@ -28,58 +28,67 @@ import com.rookjpg.roomsweep.alert.Alerts
 import com.rookjpg.roomsweep.lens.DetectionOverlay
 import com.rookjpg.roomsweep.lens.LensAnalyzer
 import com.rookjpg.roomsweep.lens.LensResult
+import com.rookjpg.roomsweep.lens.LensScoring
 import com.rookjpg.roomsweep.net.LanScanner
 import com.rookjpg.roomsweep.sensors.MagneticMonitor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
-/**
- * One screen: camera preview, a status line, four sweep modes and a log.
- *
- * The interface is built in code rather than XML so the whole app is a handful
- * of readable Kotlin files with no generated binding layer.
- */
 class MainActivity : ComponentActivity() {
 
-    private val bgColor = Color.parseColor("#FF07090C")
-    private val muted = Color.parseColor("#FF9AA4B2")
-    private val accent = Color.parseColor("#FF38E1B0")
-    private val alertRed = Color.parseColor("#FFFF3B30")
-    private val warnAmber = Color.parseColor("#FFFFB020")
-
-    private val matchParent = ViewGroup.LayoutParams.MATCH_PARENT
-    private val wrapContent = ViewGroup.LayoutParams.WRAP_CONTENT
+    private enum class Sweep { IR, GLINT }
 
     private lateinit var previewView: PreviewView
     private lateinit var overlay: DetectionOverlay
     private lateinit var statusText: TextView
     private lateinit var logText: TextView
-    private lateinit var alerts: Alerts
+    private lateinit var sensitivityButton: Button
 
+    private lateinit var alerts: Alerts
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val networkExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private var cameraProvider: ProcessCameraProvider? = null
     private var imageAnalysis: ImageAnalysis? = null
     private var camera: Camera? = null
+    private var analyzer: LensAnalyzer? = null
     private var magneticMonitor: MagneticMonitor? = null
 
-    private var currentMode: LensAnalyzer.Mode = LensAnalyzer.Mode.IR_BLOOM
+    private var sweep = Sweep.IR
+    private var torchLit = false
     private var magneticRunning = false
     private var scanning = false
-
     private var lastBeepAt = 0L
     private var lastStatusAt = 0L
     private var lastMagneticAlertAt = 0L
+    private var threshold = LensScoring.ALERT_THRESHOLD
+
+    private val bgColor = Color.parseColor("#FF07090C")
+    private val muted = Color.parseColor("#FF9AA4B2")
+    private val accent = Color.parseColor("#FF38E1B0")
+    private val alertColor = Color.parseColor("#FFFF3B30")
+    private val warnColor = Color.parseColor("#FFFFB020")
+
+    private val matchParent = ViewGroup.LayoutParams.MATCH_PARENT
+    private val wrapContent = ViewGroup.LayoutParams.WRAP_CONTENT
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            startCamera()
-        } else {
-            status("Camera permission is required for the lens scan.", warnAmber)
+        if (granted) startCamera()
+        else status("Camera permission is required for the lens sweep.", warnColor)
+    }
+
+    private val torchTicker = object : Runnable {
+        override fun run() {
+            if (sweep != Sweep.GLINT) return
+            val control = camera?.cameraControl ?: return
+            torchLit = !torchLit
+            control.enableTorch(torchLit)
+            analyzer?.torchOn = torchLit
+            mainHandler.postDelayed(this, 550L)
         }
     }
 
@@ -87,13 +96,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         alerts = Alerts(this)
         buildUi()
-
-        val granted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (granted) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
             startCamera()
         } else {
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -102,13 +107,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacks(torchTicker)
         magneticMonitor?.stop()
         cameraExecutor.shutdown()
         networkExecutor.shutdown()
         alerts.release()
     }
 
-    // ---------------------------------------------------------------- layout
+    // ---------------------------------------------------------------- interface
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
@@ -116,14 +122,12 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(bgColor)
         }
 
-        root.addView(
-            TextView(this).apply {
-                text = "RoomSweep"
-                setTextColor(accent)
-                textSize = 22f
-                setPadding(dp(20), dp(22), dp(20), dp(2))
-            }
-        )
+        root.addView(TextView(this).apply {
+            text = "RoomSweep"
+            setTextColor(accent)
+            textSize = 22f
+            setPadding(dp(20), dp(24), dp(20), dp(2))
+        })
 
         statusText = TextView(this).apply {
             text = "Starting up"
@@ -134,27 +138,24 @@ class MainActivity : ComponentActivity() {
         root.addView(statusText)
 
         val previewFrame = FrameLayout(this)
-
         previewView = PreviewView(this).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
-            // TextureView, so the detection box can be drawn on top of the preview.
+            // TextureView rather than SurfaceView so the overlay can be drawn on top.
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
         previewFrame.addView(previewView, FrameLayout.LayoutParams(matchParent, matchParent))
-
         overlay = DetectionOverlay(this)
         previewFrame.addView(overlay, FrameLayout.LayoutParams(matchParent, matchParent))
-
         root.addView(previewFrame, LinearLayout.LayoutParams(matchParent, 0, 1f))
 
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(4))
+            setPadding(dp(16), dp(12), dp(16), dp(6))
         }
         controls.addView(
             buttonRow(
-                makeButton("IR lens") { switchMode(LensAnalyzer.Mode.IR_BLOOM) },
-                makeButton("Torch glint") { switchMode(LensAnalyzer.Mode.TORCH_GLINT) }
+                makeButton("IR lens") { setSweep(Sweep.IR) },
+                makeButton("Torch glint") { setSweep(Sweep.GLINT) }
             )
         )
         controls.addView(
@@ -163,64 +164,83 @@ class MainActivity : ComponentActivity() {
                 makeButton("Network") { confirmNetworkScan() }
             )
         )
+        sensitivityButton = makeButton("Sensitivity: Balanced") { cycleSensitivity() }
+        val sensitivityRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sensitivityRow.addView(
+            sensitivityButton,
+            LinearLayout.LayoutParams(0, wrapContent, 1f).apply { topMargin = dp(6) }
+        )
+        controls.addView(sensitivityRow)
         root.addView(controls)
 
+        val logScroll = ScrollView(this)
         logText = TextView(this).apply {
-            text = ""
             setTextColor(muted)
-            textSize = 12f
-            setPadding(dp(20), dp(8), dp(20), dp(16))
+            textSize = 11f
+            setPadding(dp(20), dp(6), dp(20), dp(16))
             setTextIsSelectable(true)
         }
-        root.addView(
-            ScrollView(this).apply { addView(logText) },
-            LinearLayout.LayoutParams(matchParent, dp(150))
-        )
+        logScroll.addView(logText)
+        root.addView(logScroll, LinearLayout.LayoutParams(matchParent, dp(140)))
 
         setContentView(root)
-    }
-
-    private fun makeButton(label: String, action: () -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 13f
-            setTextColor(bgColor)
-            setBackgroundColor(accent)
-            setOnClickListener { action() }
-        }
     }
 
     private fun buttonRow(vararg buttons: Button): LinearLayout {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         buttons.forEachIndexed { index, button ->
             val params = LinearLayout.LayoutParams(0, wrapContent, 1f)
-            if (index > 0) params.marginStart = dp(8)
+            if (index > 0) params.marginStart = dp(6)
             row.addView(button, params)
         }
         return row
     }
 
+    private fun makeButton(text: String, action: () -> Unit): Button = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = 13f
+        setTextColor(bgColor)
+        setBackgroundColor(accent)
+        setOnClickListener { action() }
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    // ---------------------------------------------------------------- camera
+    private fun status(message: String, colour: Int = muted) {
+        statusText.text = message
+        statusText.setTextColor(colour)
+    }
+
+    private fun appendLog(line: String) {
+        val existing = logText.text?.toString().orEmpty()
+        val combined = if (existing.isEmpty()) line else "$existing\n$line"
+        val lines = combined.lines()
+        logText.text = if (lines.size > 40) lines.takeLast(40).joinToString("\n") else combined
+    }
+
+    // ------------------------------------------------------------------ camera
 
     private fun startCamera() {
-        status("Starting camera", muted)
-        val providerFuture = ProcessCameraProvider.getInstance(this)
-
-        providerFuture.addListener({
+        status("Starting camera")
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
             try {
-                val provider = providerFuture.get()
+                val provider = future.get()
+                cameraProvider = provider
 
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
+                val preview = Preview.Builder().build().also { preview ->
+                    preview.setSurfaceProvider(previewView.surfaceProvider)
                 }
 
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .build()
+
+                val lens = LensAnalyzer { result -> onLensResult(result) }
+                analysis.setAnalyzer(cameraExecutor, lens)
+                analyzer = lens
 
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(
@@ -230,31 +250,30 @@ class MainActivity : ComponentActivity() {
                     analysis
                 )
                 imageAnalysis = analysis
-                switchMode(currentMode)
+                setSweep(sweep)
             } catch (t: Throwable) {
-                status("Camera failed to start: ${t.message}", warnAmber)
+                status("Camera failed to start: ${t.message}", warnColor)
             }
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun switchMode(mode: LensAnalyzer.Mode) {
-        currentMode = mode
-        val analysis = imageAnalysis ?: return
-
-        analysis.setAnalyzer(cameraExecutor, LensAnalyzer(mode) { result -> onLensResult(result) })
-        camera?.cameraControl?.enableTorch(mode == LensAnalyzer.Mode.TORCH_GLINT)
-
-        if (magneticRunning) toggleMagnetic()
-
-        if (mode == LensAnalyzer.Mode.IR_BLOOM) {
-            status("IR sweep. Darken the room, then turn slowly until it beeps.", muted)
+    private fun setSweep(next: Sweep) {
+        sweep = next
+        mainHandler.removeCallbacks(torchTicker)
+        torchLit = false
+        camera?.cameraControl?.enableTorch(false)
+        analyzer?.torchOn = false
+        if (next == Sweep.GLINT) {
+            mainHandler.post(torchTicker)
+            status("Torch glint. The torch pulses so reflections can be compared.", muted)
         } else {
-            status("Torch glint sweep. Move slowly over vents, mirrors and smoke detectors.", muted)
+            status("IR lens. Dim the room, then turn slowly and watch for a beep.", muted)
         }
     }
 
     private fun rotationDegrees(): Int {
-        return when (imageAnalysis?.targetRotation) {
+        val rotation = imageAnalysis?.targetRotation ?: return 0
+        return when (rotation) {
             Surface.ROTATION_90 -> 90
             Surface.ROTATION_180 -> 180
             Surface.ROTATION_270 -> 270
@@ -262,44 +281,55 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * Called on the camera analysis thread. Anything that touches a view is
-     * posted back to the main thread.
-     */
+    // ------------------------------------------------------------------ results
+
     private fun onLensResult(result: LensResult) {
         val now = SystemClock.elapsedRealtime()
-        val rotation = rotationDegrees()
+        mainHandler.post { overlay.update(result.box, result.confidence, rotationDegrees()) }
 
-        mainHandler.post {
-            overlay.update(result.cluster, result.frameWidth, result.frameHeight, rotation)
-        }
-
-        val box = result.cluster
-        if (box == null) {
-            if (now - lastStatusAt > 800L) {
+        if (result.box == null || result.confidence < threshold) {
+            if (now - lastStatusAt > 700L) {
                 lastStatusAt = now
-                mainHandler.post { status(result.note, muted) }
+                mainHandler.post { status(result.label, muted) }
             }
             return
         }
 
-        val frameArea = result.frameWidth.toFloat() * result.frameHeight.toFloat()
-        val boxArea = box.width() * box.height()
-        val areaFraction = if (frameArea <= 0f) 0f else boxArea / frameArea
+        val urgency = ((result.confidence - threshold) / 30f).coerceIn(0f, 1f)
+        val interval = (620L - (urgency * 460f).toLong()).coerceAtLeast(130L)
+        if (now - lastBeepAt < interval) return
 
-        // A bigger candidate fills more of the frame, which means it is closer,
-        // so the beeps come faster. That is the "turn toward it" feedback.
-        val normalised = (areaFraction / 0.06f).coerceIn(0f, 1f)
-        val interval = (700L - (normalised * 560f).toLong()).coerceAtLeast(140L)
-
-        if (now - lastBeepAt >= interval) {
-            lastBeepAt = now
-            if (normalised > 0.6f) alerts.pulse() else alerts.beep()
-            mainHandler.post { status(result.note, alertRed) }
+        lastBeepAt = now
+        if (result.confidence >= 85) alerts.pulse() else alerts.beep()
+        val colour = if (result.confidence >= 85) alertColor else warnColor
+        mainHandler.post {
+            status("${result.confidence}%  ${result.label}", colour)
+            appendLog("${result.confidence}%  ${result.detail}")
         }
     }
 
-    // ------------------------------------------------------------- magnetic
+    /**
+     * Lets the sweep be tuned where it is actually used. A hotel room and a dark
+     * bedroom do not have the same amount of clutter, and no single threshold suits
+     * both. Strict means fewer beeps and less noise, Sensitive means it will flag
+     * weaker candidates.
+     */
+    private fun cycleSensitivity() {
+        threshold = when (threshold) {
+            85 -> 70
+            70 -> 55
+            else -> 85
+        }
+        val name = when (threshold) {
+            85 -> "Strict"
+            70 -> "Balanced"
+            else -> "Sensitive"
+        }
+        sensitivityButton.text = "Sensitivity: $name"
+        status("$name. Beeps at $threshold% confidence or higher.", muted)
+    }
+
+    // -------------------------------------------------------------- magnetometer
 
     private fun toggleMagnetic() {
         if (magneticRunning) {
@@ -308,59 +338,48 @@ class MainActivity : ComponentActivity() {
             status("Magnetic sweep stopped.", muted)
             return
         }
-
         val monitor = MagneticMonitor(this) { magnitude, delta, baseline ->
             val now = SystemClock.elapsedRealtime()
             if (abs(delta) >= 55f && now - lastMagneticAlertAt > 900L) {
                 lastMagneticAlertAt = now
                 alerts.beep()
                 mainHandler.post {
-                    status(
-                        "Magnetic spike %+.0f uT over ambient. Look closer here.".format(delta),
-                        alertRed
-                    )
-                    appendLog(
-                        "mag %.0f uT  ambient %.0f uT  delta %+.0f uT"
-                            .format(magnitude, baseline, delta)
-                    )
+                    status("Magnetic spike ${delta.toInt()} uT. Look closer here.", alertColor)
+                    appendLog("mag ${magnitude.toInt()} uT  ambient ${baseline.toInt()} uT")
                 }
             } else if (now - lastStatusAt > 1200L) {
                 lastStatusAt = now
                 mainHandler.post {
-                    status("Magnetic %.0f uT  ambient %.0f uT".format(magnitude, baseline), muted)
+                    status("Magnetic ${magnitude.toInt()} uT (ambient ${baseline.toInt()} uT)", muted)
                 }
             }
         }
-
         if (!monitor.isAvailable) {
-            status("This phone has no magnetometer.", warnAmber)
+            status("This phone has no magnetometer.", warnColor)
             return
         }
-
         magneticMonitor = monitor
         if (monitor.start()) {
             magneticRunning = true
-            status("Magnetic sweep. Hold the phone flat and move it slowly over surfaces.", muted)
+            status("Magnetic sweep. Hold flat and move slowly over surfaces.", muted)
         } else {
-            status("Could not start the magnetometer.", warnAmber)
+            status("Could not start the magnetometer.", warnColor)
         }
     }
 
-    // -------------------------------------------------------------- network
+    // ------------------------------------------------------------------- network
 
     private fun confirmNetworkScan() {
         if (scanning) return
-
         AlertDialog.Builder(this)
             .setTitle("Scan this network?")
             .setMessage(
-                "RoomSweep will try a few common camera ports on every address in this " +
-                    "network, up to 254 devices.\n\n" +
-                    "Only scan a network you own or are authorised to test. Probing " +
-                    "devices that are not yours can break rules or the law, including on " +
-                    "hotel and cafe Wi-Fi.\n\n" +
-                    "A camera that is not on the network will not be found this way. " +
-                    "Most hidden cameras are not on the network."
+                "RoomSweep will try a few common camera ports on every address in " +
+                    "this network, up to 254 devices.\n\n" +
+                    "Only do this on a network you own or are authorised to test. " +
+                    "Scanning devices that are not yours can break rules or the law, " +
+                    "including on hotel and cafe Wi-Fi.\n\n" +
+                    "A camera that is not on the network cannot be found this way."
             )
             .setPositiveButton("Scan") { _, _ -> runNetworkScan() }
             .setNegativeButton("Cancel", null)
@@ -369,14 +388,12 @@ class MainActivity : ComponentActivity() {
 
     private fun runNetworkScan() {
         if (LanScanner.localIpv4() == null) {
-            status("Not on a Wi-Fi network, so there is nothing to scan.", warnAmber)
+            status("Not on a Wi-Fi network.", warnColor)
             return
         }
-
         scanning = true
         status("Scanning the local network. This can take a minute.", muted)
         appendLog("network scan started")
-
         networkExecutor.execute {
             val findings = LanScanner.scan { checked, total ->
                 if (checked % 50 == 0 || checked == total) {
@@ -385,32 +402,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-
             mainHandler.post {
                 scanning = false
                 if (findings.isEmpty()) {
-                    status("No devices answered on the camera ports we tried.", muted)
+                    status("No device answered on camera ports.", muted)
                     appendLog("network scan finished: nothing found")
                 } else {
-                    status("${findings.size} device(s) answered. See the list below.", warnAmber)
+                    status("${findings.size} device(s) answered. See the list.", warnColor)
                     findings.forEach { appendLog(it.describe()) }
                     alerts.doubleBeep()
                 }
             }
         }
-    }
-
-    // ----------------------------------------------------------------- text
-
-    private fun status(message: String, color: Int) {
-        statusText.text = message
-        statusText.setTextColor(color)
-    }
-
-    private fun appendLog(line: String) {
-        val existing = logText.text?.toString().orEmpty()
-        val combined = if (existing.isEmpty()) line else "$existing\n$line"
-        val lines = combined.lines()
-        logText.text = if (lines.size > 40) lines.takeLast(40).joinToString("\n") else combined
     }
 }

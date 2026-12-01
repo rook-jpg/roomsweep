@@ -25,6 +25,53 @@ that oversells itself is worse than no tool at all.
 So RoomSweep is built around the three methods that genuinely work from a phone,
 and it tells you which one produced an alert.
 
+## How it decides, and why version 1.1 changed
+
+Version 1.0 fired on any small bright blob above a fixed brightness cutoff. That
+is why it beeped at phone screens, lamps and reflections, and why results varied
+between rooms. Version 1.1 replaces it with a scoring pipeline.
+
+Every frame is scaled to 160x120 and converted to a brightness map. The detection
+threshold is derived from the median brightness of that frame, so a dark bedroom
+and a lit hotel room are judged against their own baseline instead of one fixed
+number. Bright regions are grouped into blobs, and each blob is measured on eight
+properties, weighted, and given a confidence from 0 to 100.
+
+| Property | Why it separates a lens from everything else |
+| --- | --- |
+| Peak brightness | A lens glint clips the sensor. Anything that never approaches white is capped at 40 and cannot alert. |
+| Fill ratio | A circle fills about 78% of its bounding box. A screen fills almost 100%, so it is penalised. |
+| Aspect ratio | Lenses are roughly square. LED strips and window frames are long and thin. |
+| Size | A lens is a tiny part of the frame. Lamps, windows and screens are not. |
+| Colour cast | Infrared LEDs and coated lens elements read violet, so blue sits above green. |
+| Surrounding brightness | IR illumination is seen in a dark room. If the whole frame is bright, it is ordinary lighting. |
+| Persistence | A real lens stays in the same place across frames. Sensor noise and specular flicker do not. |
+| Torch differential | The strongest signal. The torch pulses, and the same region is measured again. A lens brightens or dims sharply. A screen barely moves. |
+
+The torch differential is why version 1.1 stops beeping at phone screens. In torch
+mode the torch pulses every 550 ms, and a blob that does not react to it is
+penalised 40 points. Two of the unit tests exist specifically to keep that true:
+one asserts a large phone screen is rejected, one asserts a small round
+self-emissive standby LED is rejected even though its shape is perfect.
+
+### Sensitivity
+
+No single threshold suits every room, so the app has three settings. Tap the
+button to cycle them.
+
+| Setting | Alerts at | Use it when |
+| --- | --- | --- |
+| Strict | 85% | The room is busy with screens, windows and mirrors and you want silence unless it is obvious. |
+| Balanced | 70% | Default. |
+| Sensitive | 55% | A dark room, or a camera you suspect is behind glass or partly hidden. Expect more beeps to check. |
+
+### One thing no amount of tuning fixes
+
+A phone's camera is a camera. If RoomSweep beeps at a phone's rear lens, that is
+the app working, not a false positive. Software cannot know intent, and a glass
+lens element looks like a glass lens element. What version 1.1 does remove is the
+noise from phone *screens*, which are light sources rather than lenses.
+
 ## The three sweeps
 
 **1. IR lens sweep (the main one).** Most hidden cameras need to see in the dark,
@@ -70,7 +117,7 @@ A **debug APK is built and attached to the release**:
 
 https://github.com/rook-jpg/roomsweep/releases/latest
 
-Download `roomsweep-1.0-debug.apk`, open it on the phone, allow that one app to
+Download `roomsweep-1.1-debug.apk`, open it on the phone, allow that one app to
 install unknown apps, and install. Debug builds carry the `.debug` suffix on the
 package name so they can sit next to a release build without conflicting.
 
@@ -202,20 +249,23 @@ Following the required summary format from the Android APK skillset:
 | :--- | :--- |
 | App name | RoomSweep |
 | Package / application ID | `com.rookjpg.roomsweep` (debug builds add `.debug`) |
-| Version | 1.0 (versionCode 1) |
+| Version | 1.1 (versionCode 2) |
 | Minimum Android version | 7.0, API 24 |
 | Build type | debug, and release when you supply your own key |
 | Artifact | APK, built and verified, attached to the GitHub release |
-| Artifact path | `app/build/outputs/apk/debug/app-debug.apk`, 4.7 MB, `roomsweep-1.0-debug.apk` in the release |
+| Artifact path | `app/build/outputs/apk/debug/app-debug.apk`, 4.7 MB, `roomsweep-1.1-debug.apk` in the release |
 | Build result | `BUILD SUCCESSFUL` with JDK 17, AGP 9.1.1, Gradle 9.3.1, build-tools 36.1.0, compileSdk 36.1 |
 | Device / emulator test | **Not performed.** No phone or emulator was available, so launch stability and the sensor behaviour on real hardware are unverified |
 | Permissions requested | CAMERA, INTERNET, VIBRATE |
 | Known limitations | See the section above |
 | Install steps | See "Install on a phone" above |
 
-The unit tests (3 of them, all passing) cover the network helper only. Everything
-camera and sensor related needs a real phone to verify, and that has not been
-done. Treat the first run as a test, not as a finished product.
+The unit tests (13 of them, all passing) cover the network helper and the lens
+scoring rules. The scoring tests are the interesting ones: they assert that a
+phone screen, a standby LED, an LED strip and a dim blob are all rejected, and
+that an IR lens and a torch reactive glint both clear the threshold. What they
+cannot cover is the camera pipeline itself, which needs a real phone. Treat the
+first run as a test, not as a finished product.
 
 ## Legal
 

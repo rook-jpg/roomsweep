@@ -4,159 +4,319 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
 
-/** What one analysed frame told us. */
 data class LensResult(
-    val brightFraction: Float,
-    val cluster: RectF?,
-    val note: String,
-    val frameWidth: Int,
-    val frameHeight: Int
+    val confidence: Int,
+    val box: RectF?,
+    val label: String,
+    val detail: String,
+    val torchOn: Boolean,
+    val blobCount: Int
 )
 
 /**
- * Looks for the two things a hidden camera actually gives away optically.
+ * Finds bright blobs in the camera frame, measures them, and lets [LensScoring]
+ * decide whether each one looks like a lens.
  *
- * [Mode.IR_BLOOM] runs with the torch off. Night vision cameras surround the
- * lens with infrared LEDs. Most phone sensors still register 850 nm and 940 nm
- * light even through an IR cut filter, and it renders as a small clipped bright
- * patch, often violet or white. A dark room plus one small bright patch is a
- * real signal.
+ * Three things here do the accuracy work:
  *
- * [Mode.TORCH_GLINT] runs with the torch on. A glass lens reflects the torch
- * straight back at you, like a cat's eye, producing a compact specular glint
- * that a plastic surface or fabric does not.
- *
- * Both are heuristics, not proof. The result is deliberately called a candidate.
+ * 1. The brightness threshold is adaptive. It is derived from the median brightness
+ *    of the current frame, so a bright room and a dark room both behave sensibly
+ *    instead of relying on one fixed number.
+ * 2. Blobs are tracked across frames. A reflection that only exists for one frame
+ *    scores lower than something that stays in the same place.
+ * 3. When the torch toggles, the same region is measured again. A real lens gets
+ *    much brighter or much dimmer. A screen does not.
  */
 class LensAnalyzer(
-    private val mode: Mode,
     private val onResult: (LensResult) -> Unit
 ) : ImageAnalysis.Analyzer {
 
-    enum class Mode { IR_BLOOM, TORCH_GLINT }
+    @Volatile
+    var torchOn: Boolean = false
+
+    private val workWidth = 160
+    private val workHeight = 120
+
+    private var previousLuma: IntArray? = null
+    private var previousTorchOn: Boolean = false
+    private val tracks = ArrayList<Track>()
+
+    private data class Track(var cx: Float, var cy: Float, var frames: Int, var lastSeenMs: Long)
+
+    private data class RawBlob(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+        val area: Int,
+        val peak: Int,
+        val blueMinusGreen: Float
+    )
+
+    private data class Candidate(val stats: BlobStats, val confidence: Int, val raw: RawBlob)
 
     override fun analyze(image: ImageProxy) {
-        val width = image.width
-        val height = image.height
-        val result = try {
-            val bitmap: Bitmap = image.toBitmap()
-            analyse(bitmap, mode)
+        try {
+            val original = image.toBitmap()
+            val scaled = Bitmap.createScaledBitmap(original, workWidth, workHeight, true)
+            val w = scaled.width
+            val h = scaled.height
+            val pixels = IntArray(w * h)
+            scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+            if (scaled !== original) {
+                scaled.recycle()
+                original.recycle()
+            }
+
+            val luma = IntArray(pixels.size)
+            for (i in pixels.indices) {
+                val p = pixels[i]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                luma[i] = (r * 299 + g * 587 + b * 114) / 1000
+            }
+
+            val median = medianLuma(luma)
+            val threshold = max(median + 55, 190)
+            val blobs = findBlobs(pixels, luma, w, h, threshold)
+
+            val now = System.currentTimeMillis()
+            var best: Candidate? = null
+            for (raw in blobs) {
+                val candidate = evaluate(raw, luma, w, h, median, now) ?: continue
+                if (best == null || candidate.confidence > best.confidence) best = candidate
+            }
+            pruneTracks(now)
+
+            previousLuma = luma
+            previousTorchOn = torchOn
+
+            val chosen = best
+            if (chosen == null) {
+                onResult(
+                    LensResult(
+                        confidence = 0,
+                        box = null,
+                        label = "Clear.",
+                        detail = "Nothing bright enough to score in this frame.",
+                        torchOn = torchOn,
+                        blobCount = blobs.size
+                    )
+                )
+            } else {
+                onResult(
+                    LensResult(
+                        confidence = chosen.confidence,
+                        box = normalise(chosen.raw, w, h),
+                        label = LensScoring.describe(chosen.confidence, chosen.stats.torchDelta),
+                        detail = describeDetail(chosen.stats),
+                        torchOn = torchOn,
+                        blobCount = blobs.size
+                    )
+                )
+            }
         } catch (t: Throwable) {
-            LensResult(0f, null, "Could not read this frame (${t.javaClass.simpleName})", width, height)
+            onResult(
+                LensResult(0, null, "Frame error.", t.message ?: "unknown", torchOn, 0)
+            )
         } finally {
             image.close()
         }
-        onResult(result)
     }
 
-    private fun analyse(bitmap: Bitmap, mode: Mode): LensResult {
-        val width = bitmap.width
-        val height = bitmap.height
-        if (width < 16 || height < 16) {
-            return LensResult(0f, null, "Frame too small to analyse", width, height)
-        }
+    private fun evaluate(
+        raw: RawBlob,
+        luma: IntArray,
+        w: Int,
+        h: Int,
+        median: Int,
+        now: Long
+    ): Candidate? {
+        val base = BlobStats(
+            areaPx = raw.area,
+            widthPx = raw.right - raw.left + 1,
+            heightPx = raw.bottom - raw.top + 1,
+            peakLuma = raw.peak,
+            blueMinusGreen = raw.blueMinusGreen,
+            frameWidth = w,
+            frameHeight = h,
+            medianLuma = median,
+            persistenceFrames = 0,
+            torchDelta = null
+        )
+        if (LensScoring.isObviouslyNotALens(base)) return null
 
-        val pixels = IntArray(width * height)
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val cx = ((raw.left + raw.right) / 2f) / w.toFloat()
+        val cy = ((raw.top + raw.bottom) / 2f) / h.toFloat()
+        val persistence = updateTrack(cx, cy, now)
+        val delta = torchDeltaFor(raw, luma, w)
 
-        val step = 3
-        var sampled = 0
-        var hits = 0
-        var lumaSum = 0L
-        var minX = width
-        var maxX = -1
-        var minY = height
-        var maxY = -1
+        val stats = base.copy(persistenceFrames = persistence, torchDelta = delta)
+        return Candidate(stats, LensScoring.score(stats), raw)
+    }
 
-        var y = 0
-        while (y < height) {
-            var x = 0
-            while (x < width) {
-                val pixel = pixels[y * width + x]
-                val r = (pixel shr 16) and 0xFF
-                val g = (pixel shr 8) and 0xFF
-                val b = pixel and 0xFF
-                val luma = (r * 299 + g * 587 + b * 114) / 1000
+    /**
+     * Difference in average brightness of the blob's area compared with the previous
+     * frame, but only when the torch state actually changed between the two frames.
+     * Returns null when no comparison is possible, which is the normal case in IR mode.
+     */
+    private fun torchDeltaFor(raw: RawBlob, currentLuma: IntArray, w: Int): Int? {
+        val previous = previousLuma ?: return null
+        if (previousTorchOn == torchOn) return null
+        if (previous.size != currentLuma.size) return null
 
-                lumaSum += luma
-                sampled++
-
-                if (isCandidate(r, g, b, luma, mode)) {
-                    hits++
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
-                    if (y < minY) minY = y
-                    if (y > maxY) maxY = y
+        var sumNow = 0L
+        var sumPrevious = 0L
+        var count = 0
+        var y = raw.top
+        while (y <= raw.bottom) {
+            var x = raw.left
+            while (x <= raw.right) {
+                val index = y * w + x
+                if (index in currentLuma.indices && index < previous.size) {
+                    sumNow += currentLuma[index]
+                    sumPrevious += previous[index]
+                    count++
                 }
-                x += step
+                x++
             }
-            y += step
+            y++
         }
-
-        if (sampled == 0) {
-            return LensResult(0f, null, "Empty frame", width, height)
-        }
-
-        val brightFraction = hits.toFloat() / sampled.toFloat()
-        val averageLuma = (lumaSum / sampled).toInt()
-
-        if (hits == 0) {
-            val hint = if (mode == Mode.IR_BLOOM) {
-                "No IR bloom in view. Keep the room dark and turn slowly."
-            } else {
-                "No glint in view. Sweep across glass, vents and smoke detectors."
-            }
-            return LensResult(brightFraction, null, hint, width, height)
-        }
-
-        // A large bright area is almost always a lamp, a window or a TV, not a lens.
-        if (brightFraction > 0.06f) {
-            return LensResult(
-                brightFraction,
-                null,
-                "View is too bright to judge. Dim the room or avoid pointing at a light.",
-                width,
-                height
-            )
-        }
-
-        val boxWidth = (maxX - minX + 1).toFloat()
-        val boxHeight = (maxY - minY + 1).toFloat()
-        val boxArea = boxWidth * boxHeight
-        val approxBrightPixels = hits.toFloat() * step.toFloat() * step.toFloat()
-        val fillRatio = if (boxArea <= 0f) 0f else approxBrightPixels / boxArea
-
-        // A tight, well filled cluster is what a lens or an LED ring looks like.
-        // A diffuse glow smeared over a large box is not.
-        if (fillRatio < 0.02f || boxArea < 9f) {
-            return LensResult(
-                brightFraction,
-                null,
-                "Bright area is too spread out to be a lens.",
-                width,
-                height
-            )
-        }
-
-        val box = RectF(minX.toFloat(), minY.toFloat(), maxX + 1f, maxY + 1f)
-        val note = buildString {
-            append("Candidate in view")
-            append(" (")
-            append(if (mode == Mode.IR_BLOOM) "IR bloom" else "torch glint")
-            append(", ambient ")
-            append(averageLuma)
-            append(")")
-        }
-        return LensResult(brightFraction, box, note, width, height)
+        if (count == 0) return null
+        return abs(((sumNow - sumPrevious) / count).toInt())
     }
 
-    private fun isCandidate(r: Int, g: Int, b: Int, luma: Int, mode: Mode): Boolean {
-        return when (mode) {
-            // Clipped bright pixels, plus the violet cast that IR LEDs often show.
-            Mode.IR_BLOOM -> luma >= 238 || (luma >= 150 && b > g + 22 && b > 90)
-            // Only truly clipped pixels: a specular return, not a bright surface.
-            Mode.TORCH_GLINT -> luma >= 246 && r > 200 && g > 200 && b > 200
+    private fun updateTrack(cx: Float, cy: Float, now: Long): Int {
+        var match: Track? = null
+        var bestDistance = 0.12f
+        for (track in tracks) {
+            val dx = track.cx - cx
+            val dy = track.cy - cy
+            val distance = sqrt(dx * dx + dy * dy)
+            if (distance < bestDistance) {
+                bestDistance = distance
+                match = track
+            }
         }
+        if (match != null) {
+            match.cx = cx
+            match.cy = cy
+            match.frames += 1
+            match.lastSeenMs = now
+            return match.frames
+        }
+        tracks.add(Track(cx, cy, 1, now))
+        return 1
+    }
+
+    private fun pruneTracks(now: Long) {
+        tracks.removeAll { now - it.lastSeenMs > 1200L }
+    }
+
+    private fun normalise(raw: RawBlob, w: Int, h: Int): RectF = RectF(
+        raw.left.toFloat() / w.toFloat(),
+        raw.top.toFloat() / h.toFloat(),
+        (raw.right + 1).toFloat() / w.toFloat(),
+        (raw.bottom + 1).toFloat() / h.toFloat()
+    )
+
+    private fun describeDetail(stats: BlobStats): String {
+        val torch = stats.torchDelta?.let { "  torch ${it}" } ?: "  torch n/a"
+        return "peak ${stats.peakLuma}  fill ${(stats.fillRatio * 100).toInt()}%  " +
+            "size ${(stats.areaFraction * 1000).toInt()}/1000  seen ${stats.persistenceFrames}f" + torch
+    }
+
+    private fun medianLuma(luma: IntArray): Int {
+        val histogram = IntArray(256)
+        for (value in luma) histogram[value.coerceIn(0, 255)]++
+        val half = luma.size / 2
+        var running = 0
+        for (i in 0..255) {
+            running += histogram[i]
+            if (running >= half) return i
+        }
+        return 255
+    }
+
+    private fun findBlobs(
+        pixels: IntArray,
+        luma: IntArray,
+        w: Int,
+        h: Int,
+        threshold: Int
+    ): List<RawBlob> {
+        val visited = BooleanArray(luma.size)
+        val stack = IntArray(luma.size)
+        val out = ArrayList<RawBlob>()
+
+        for (start in luma.indices) {
+            if (visited[start] || luma[start] < threshold) continue
+
+            var sp = 0
+            stack[sp++] = start
+            visited[start] = true
+
+            var area = 0
+            var peak = 0
+            var minX = w
+            var maxX = 0
+            var minY = h
+            var maxY = 0
+            var blueGreenSum = 0L
+
+            while (sp > 0) {
+                val index = stack[--sp]
+                area++
+                val x = index % w
+                val y = index / w
+                val value = luma[index]
+                if (value > peak) peak = value
+                val p = pixels[index]
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                blueGreenSum += (b - g).toLong()
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+
+                if (x > 0) {
+                    val n = index - 1
+                    if (!visited[n] && luma[n] >= threshold) { visited[n] = true; stack[sp++] = n }
+                }
+                if (x < w - 1) {
+                    val n = index + 1
+                    if (!visited[n] && luma[n] >= threshold) { visited[n] = true; stack[sp++] = n }
+                }
+                if (y > 0) {
+                    val n = index - w
+                    if (!visited[n] && luma[n] >= threshold) { visited[n] = true; stack[sp++] = n }
+                }
+                if (y < h - 1) {
+                    val n = index + w
+                    if (!visited[n] && luma[n] >= threshold) { visited[n] = true; stack[sp++] = n }
+                }
+            }
+
+            if (area < 4) continue
+            out.add(
+                RawBlob(
+                    left = minX,
+                    top = minY,
+                    right = maxX,
+                    bottom = maxY,
+                    area = area,
+                    peak = peak,
+                    blueMinusGreen = blueGreenSum.toFloat() / area.toFloat()
+                )
+            )
+            if (out.size >= 40) break
+        }
+        return out
     }
 }
