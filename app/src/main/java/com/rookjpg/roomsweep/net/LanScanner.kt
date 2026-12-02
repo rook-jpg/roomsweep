@@ -12,10 +12,25 @@ data class LanFinding(
     val openPorts: List<Int>,
     val likelyCamera: Boolean
 ) {
+    /** Plain English guess at what this address is, based on the ports it opened. */
+    val guess: String
+        get() = when {
+            openPorts.any { it in CAMERA_PORTS_STRONG } -> "camera or recorder"
+            openPorts.any { it == 9100 || it == 631 } -> "printer"
+            openPorts.any { it == 53 } -> "router or DNS server"
+            openPorts.any { it == 1883 } -> "smart home hub"
+            openPorts.any { it == 22 } -> "device with SSH open"
+            openPorts.any { it == 80 || it == 443 || it == 8080 || it == 8443 } -> "web interface"
+            else -> "device"
+        }
+
     fun describe(): String {
-        val ports = openPorts.joinToString(", ") { "$it" }
-        val label = if (likelyCamera) "camera-like ports" else "open ports"
-        return "$host  $label: $ports"
+        val ports = openPorts.joinToString(",")
+        return "$host  $guess  (ports $ports)"
+    }
+
+    companion object {
+        val CAMERA_PORTS_STRONG = setOf(554, 8554, 37777, 34567, 8000)
     }
 }
 
@@ -37,9 +52,15 @@ data class LanFinding(
  */
 object LanScanner {
 
-    private val CAMERA_PORTS = listOf(554, 8554, 37777, 34567, 8000, 80, 443, 8080)
+    // Ports worth asking about. The first five are the ones cameras and recorders
+    // actually answer on. The rest are here so a sweep also names the ordinary
+    // devices in the room instead of returning nothing.
+    private val CAMERA_PORTS = listOf(
+        554, 8554, 37777, 34567, 8000,
+        22, 53, 80, 443, 631, 1883, 8080, 8443, 9100
+    )
 
-    private val STRONG_HINTS = setOf(554, 8554, 37777, 34567, 8000)
+    private val STRONG_HINTS = LanFinding.CAMERA_PORTS_STRONG
 
     private const val CONNECT_TIMEOUT_MS = 250
     private const val THREADS = 32

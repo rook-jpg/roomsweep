@@ -9,89 +9,83 @@ import android.util.AttributeSet
 import android.view.View
 
 /**
- * Draws the candidate box and its confidence on top of the camera preview.
- *
- * The box arrives in normalised 0..1 coordinates so it does not matter what
- * resolution the analyser worked at. Colour carries meaning: red is a strong
- * candidate, amber is borderline, grey means it was measured and rejected.
+ * Draws the candidate box and, above it, the plain English label plus confidence.
+ * The box coordinates arrive normalised to 0..1 so the same numbers work at any
+ * preview size.
  */
 class DetectionOverlay(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6f
+        strokeWidth = 5f
     }
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 44f
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    private val caption = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = context.resources.displayMetrics.density * 14f
         isFakeBoldText = true
     }
 
+    private val captionBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
     private var box: RectF? = null
     private var confidence = 0
+    private var label = ""
     private var rotation = 0
 
-    fun update(box: RectF?, confidence: Int, rotation: Int) {
+    fun update(box: RectF?, confidence: Int, label: String, rotation: Int) {
         this.box = box
         this.confidence = confidence
+        this.label = label
         this.rotation = rotation
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val source = box ?: return
-        if (width == 0 || height == 0) return
+        val normalised = box ?: return
+        if (width <= 0 || height <= 0) return
+
+        val mapped = mapToView(normalised)
 
         val colour = when {
             confidence >= 85 -> Color.parseColor("#FFFF3B30")
             confidence >= LensScoring.ALERT_THRESHOLD -> Color.parseColor("#FFFFB020")
-            else -> Color.parseColor("#FF7A8494")
+            else -> Color.parseColor("#FF6B7684")
         }
-        stroke.color = colour
-        fill.color = Color.argb(48, Color.red(colour), Color.green(colour), Color.blue(colour))
-        label.color = colour
 
-        val mapped = mapToView(source)
+        stroke.color = colour
+        fill.color = Color.argb(40, Color.red(colour), Color.green(colour), Color.blue(colour))
         canvas.drawRect(mapped, fill)
         canvas.drawRect(mapped, stroke)
 
-        val text = "$confidence%"
-        val textY = if (mapped.top > 56f) mapped.top - 14f else mapped.top + 52f
-        canvas.drawText(text, mapped.left, textY, label)
+        val text = if (label.isEmpty()) "$confidence%" else "$label  $confidence%"
+        val textWidth = caption.measureText(text)
+        val pad = caption.textSize * 0.3f
+        val baseline = (mapped.top - caption.textSize * 0.45f).coerceAtLeast(caption.textSize)
+
+        captionBackground.color = Color.argb(200, 7, 9, 12)
+        canvas.drawRect(
+            mapped.left,
+            baseline - caption.textSize,
+            mapped.left + textWidth + pad * 2f,
+            baseline + pad,
+            captionBackground
+        )
+
+        caption.color = colour
+        canvas.drawText(text, mapped.left + pad, baseline, caption)
     }
 
-    /** Maps a normalised box onto the view, accounting for the sensor rotation. */
-    private fun mapToView(source: RectF): RectF {
+    private fun mapToView(b: RectF): RectF {
         val w = width.toFloat()
         val h = height.toFloat()
-        return when (((rotation % 360) + 360) % 360) {
-            90 -> RectF(
-                (1f - source.bottom) * w,
-                source.left * h,
-                (1f - source.top) * w,
-                source.right * h
-            )
-            180 -> RectF(
-                (1f - source.right) * w,
-                (1f - source.bottom) * h,
-                (1f - source.left) * w,
-                (1f - source.top) * h
-            )
-            270 -> RectF(
-                source.top * w,
-                (1f - source.right) * h,
-                source.bottom * w,
-                (1f - source.left) * h
-            )
-            else -> RectF(
-                source.left * w,
-                source.top * h,
-                source.right * w,
-                source.bottom * h
-            )
+        return when (rotation) {
+            90 -> RectF((1f - b.bottom) * w, b.left * h, (1f - b.top) * w, b.right * h)
+            180 -> RectF((1f - b.right) * w, (1f - b.bottom) * h, (1f - b.left) * w, (1f - b.top) * h)
+            270 -> RectF(b.top * w, (1f - b.right) * h, b.bottom * w, (1f - b.left) * h)
+            else -> RectF(b.left * w, b.top * h, b.right * w, b.bottom * h)
         }
     }
 }

@@ -100,6 +100,49 @@ without root so it cannot name the vendor, and it will never find a camera that
 is not on the network. It asks for confirmation every time because scanning a
 network you do not own can be illegal.
 
+## What it tells you
+
+The box and the status line now say what the thing most likely is, in plain words,
+with a confidence number. Only the two lens labels beep.
+
+| Label | What it means | Beeps |
+| :--- | :--- | :--- |
+| Possible camera lens | small round glint, infrared tint, dark room | yes |
+| Phone or device lens | small round glint in a lit room | yes |
+| Screen or display | large solid bright rectangle | no |
+| Light source | large bright area, too big for a lens | no |
+| Light or reflection | unchanged when the torch pulsed | no |
+| Possible person | large warm skin toned shape | no |
+| Bright object | reflective but the wrong shape for a lens | no |
+| Clear | nothing bright enough in view | no |
+
+That gating is where a lot of the accuracy comes from. Version 1.0 beeped at
+anything bright. Now a lamp, a phone screen or a face is named on screen and left
+silent, so a beep means a lens.
+
+The person and device labels are hints, not proof. A phone camera and a hidden
+camera are both glass lenses, and no phone sensor can tell those apart reliably.
+The app guesses from context: infrared tint and a dark room suggest a fixed camera,
+a lit room suggests a device.
+
+## The network sweep gives you addresses
+
+It prints your own address first, so you know which network you are on, then every
+host that answered with its address and a guess at what it is:
+
+```
+your address: 192.168.1.42
+scanning 192.168.1.0/24
+192.168.1.1    router or DNS server  (ports 53,80,443)
+192.168.1.77   camera or recorder  (ports 554,8000)
+192.168.1.104  printer  (ports 631,9100)
+```
+
+Ports 554, 8554, 37777, 34567 and 8000 are the ones cameras and recorders answer
+on, so those addresses are flagged as camera like. This only finds cameras on the
+same network as you. A camera on its own mobile connection or a hidden recorder
+with the radio off will never appear here.
+
 ## What it will not do
 
 - It will not find a camera behind a wall, inside a mirror, or in a sealed object
@@ -117,7 +160,7 @@ A **debug APK is built and attached to the release**:
 
 https://github.com/rook-jpg/roomsweep/releases/latest
 
-Download `roomsweep-1.1-debug.apk`, open it on the phone, allow that one app to
+Download `roomsweep-1.2-debug.apk`, open it on the phone, allow that one app to
 install unknown apps, and install. Debug builds carry the `.debug` suffix on the
 package name so they can sit next to a release build without conflicting.
 
@@ -249,7 +292,7 @@ Following the required summary format from the Android APK skillset:
 | :--- | :--- |
 | App name | RoomSweep |
 | Package / application ID | `com.rookjpg.roomsweep` (debug builds add `.debug`) |
-| Version | 1.1 (versionCode 2) |
+| Version | 1.2 (versionCode 3) |
 | Minimum Android version | 7.0, API 24 |
 | Build type | debug, and release when you supply your own key |
 | Artifact | APK, built and verified, attached to the GitHub release |

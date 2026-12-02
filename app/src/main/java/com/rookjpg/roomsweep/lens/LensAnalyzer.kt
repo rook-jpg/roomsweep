@@ -12,7 +12,9 @@ data class LensResult(
     val confidence: Int,
     val box: RectF?,
     val label: String,
+    val reason: String,
     val detail: String,
+    val alert: Boolean,
     val torchOn: Boolean,
     val blobCount: Int
 )
@@ -54,7 +56,8 @@ class LensAnalyzer(
         val bottom: Int,
         val area: Int,
         val peak: Int,
-        val blueMinusGreen: Float
+        val blueMinusGreen: Float,
+        val redMinusBlue: Float
     )
 
     private data class Candidate(val stats: BlobStats, val confidence: Int, val raw: RawBlob)
@@ -102,19 +105,24 @@ class LensAnalyzer(
                     LensResult(
                         confidence = 0,
                         box = null,
-                        label = "Clear.",
-                        detail = "Nothing bright enough to score in this frame.",
+                        label = "Clear",
+                        reason = "Nothing bright enough in view",
+                        detail = "",
+                        alert = false,
                         torchOn = torchOn,
                         blobCount = blobs.size
                     )
                 )
             } else {
+                val detection = LensScoring.classify(chosen.stats, chosen.confidence)
                 onResult(
                     LensResult(
                         confidence = chosen.confidence,
                         box = normalise(chosen.raw, w, h),
-                        label = LensScoring.describe(chosen.confidence, chosen.stats.torchDelta),
+                        label = detection.label,
+                        reason = detection.reason,
                         detail = describeDetail(chosen.stats),
+                        alert = detection.alert,
                         torchOn = torchOn,
                         blobCount = blobs.size
                     )
@@ -122,7 +130,16 @@ class LensAnalyzer(
             }
         } catch (t: Throwable) {
             onResult(
-                LensResult(0, null, "Frame error.", t.message ?: "unknown", torchOn, 0)
+                LensResult(
+                    confidence = 0,
+                    box = null,
+                    label = "Camera problem",
+                    reason = t.message ?: "unknown",
+                    detail = "",
+                    alert = false,
+                    torchOn = torchOn,
+                    blobCount = 0
+                )
             )
         } finally {
             image.close()
@@ -147,7 +164,8 @@ class LensAnalyzer(
             frameHeight = h,
             medianLuma = median,
             persistenceFrames = 0,
-            torchDelta = null
+            torchDelta = null,
+            redMinusBlue = raw.redMinusBlue
         )
         if (LensScoring.isObviouslyNotALens(base)) return null
 
@@ -268,6 +286,7 @@ class LensAnalyzer(
             var minY = h
             var maxY = 0
             var blueGreenSum = 0L
+            var redBlueSum = 0L
 
             while (sp > 0) {
                 val index = stack[--sp]
@@ -277,9 +296,11 @@ class LensAnalyzer(
                 val value = luma[index]
                 if (value > peak) peak = value
                 val p = pixels[index]
+                val r = (p shr 16) and 0xFF
                 val g = (p shr 8) and 0xFF
                 val b = p and 0xFF
                 blueGreenSum += (b - g).toLong()
+                redBlueSum += (r - b).toLong()
                 if (x < minX) minX = x
                 if (x > maxX) maxX = x
                 if (y < minY) minY = y
@@ -312,7 +333,8 @@ class LensAnalyzer(
                     bottom = maxY,
                     area = area,
                     peak = peak,
-                    blueMinusGreen = blueGreenSum.toFloat() / area.toFloat()
+                    blueMinusGreen = blueGreenSum.toFloat() / area.toFloat(),
+                    redMinusBlue = redBlueSum.toFloat() / area.toFloat()
                 )
             )
             if (out.size >= 40) break

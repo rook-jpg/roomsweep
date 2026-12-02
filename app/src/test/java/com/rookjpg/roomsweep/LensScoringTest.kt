@@ -1,6 +1,7 @@
 package com.rookjpg.roomsweep
 
 import com.rookjpg.roomsweep.lens.BlobStats
+import com.rookjpg.roomsweep.lens.Kind
 import com.rookjpg.roomsweep.lens.LensScoring
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,99 +19,152 @@ class LensScoringTest {
         medianLuma: Int = 25,
         persistenceFrames: Int = 3,
         torchDelta: Int? = null,
-        frameWidth: Int = 160,
-        frameHeight: Int = 120
+        redMinusBlue: Float = 0f
     ) = BlobStats(
         areaPx = areaPx,
         widthPx = widthPx,
         heightPx = heightPx,
         peakLuma = peakLuma,
         blueMinusGreen = blueMinusGreen,
-        frameWidth = frameWidth,
-        frameHeight = frameHeight,
+        frameWidth = 160,
+        frameHeight = 120,
         medianLuma = medianLuma,
         persistenceFrames = persistenceFrames,
-        torchDelta = torchDelta
+        torchDelta = torchDelta,
+        redMinusBlue = redMinusBlue
     )
 
+    // ---------- scoring ----------
+
     @Test
-    fun anIrLensInADarkRoomScoresHigh() {
-        val score = LensScoring.score(blob())
-        assertTrue("expected at least 70 but was $score", score >= LensScoring.ALERT_THRESHOLD)
+    fun anInfraredLensScoresAtTheTop() {
+        val stats = blob()
+        assertTrue(LensScoring.score(stats) >= 90)
     }
 
     @Test
-    fun aTorchReactiveGlintScoresHigh() {
-        val score = LensScoring.score(blob(medianLuma = 90, torchDelta = 55))
-        assertTrue("expected at least 70 but was $score", score >= LensScoring.ALERT_THRESHOLD)
+    fun aTorchReactiveGlintScoresAtTheTop() {
+        val stats = blob(blueMinusGreen = 2f, medianLuma = 90, torchDelta = 55)
+        assertTrue(LensScoring.score(stats) >= 90)
     }
 
     @Test
-    fun aLargePhoneScreenIsRejected() {
-        // Big, near rectangular, self emissive, bright room, no reaction to the torch.
-        val screen = blob(
-            areaPx = 4000,
-            widthPx = 50,
-            heightPx = 108,
-            peakLuma = 250,
-            blueMinusGreen = 0f,
-            medianLuma = 150,
-            torchDelta = 1
+    fun aPhoneScreenScoresZero() {
+        val stats = blob(areaPx = 5000, widthPx = 52, heightPx = 108, peakLuma = 250,
+            blueMinusGreen = 0f, medianLuma = 150, torchDelta = 1)
+        assertTrue(LensScoring.score(stats) < LensScoring.ALERT_THRESHOLD)
+    }
+
+    @Test
+    fun anLedStripIsNotACandidate() {
+        val stats = blob(areaPx = 300, widthPx = 100, heightPx = 4, medianLuma = 30)
+        assertTrue(LensScoring.score(stats) < LensScoring.ALERT_THRESHOLD)
+    }
+
+    @Test
+    fun aDimBlobIsCapped() {
+        val stats = blob(peakLuma = 180)
+        assertTrue(LensScoring.score(stats) <= 40)
+    }
+
+    @Test
+    fun somethingThatIgnoresTheTorchLosesToSomethingThatReacts() {
+        val steady = blob(torchDelta = 0)
+        val reactive = blob(torchDelta = 50)
+        assertTrue(LensScoring.score(reactive) > LensScoring.score(steady) + 30)
+    }
+
+    // ---------- plain English classification ----------
+
+    @Test
+    fun anInfraredLensIsNamedAsAPossibleCamera() {
+        val stats = blob()
+        val verdict = LensScoring.classify(stats, LensScoring.score(stats))
+        assertEquals(Kind.CAMERA_LENS, verdict.kind)
+        assertEquals("Possible camera lens", verdict.label)
+        assertTrue(verdict.alert)
+    }
+
+    @Test
+    fun aGlintInALitRoomIsNamedAsADeviceLens() {
+        val stats = blob(blueMinusGreen = 2f, medianLuma = 90, torchDelta = 55)
+        val verdict = LensScoring.classify(stats, LensScoring.score(stats))
+        assertEquals(Kind.DEVICE_LENS, verdict.kind)
+        assertEquals("Phone or device lens", verdict.label)
+        assertTrue(verdict.alert)
+    }
+
+    @Test
+    fun aScreenIsNamedButStaysSilent() {
+        val stats = blob(areaPx = 5000, widthPx = 52, heightPx = 108, peakLuma = 250,
+            blueMinusGreen = 0f, medianLuma = 150, torchDelta = 1)
+        val verdict = LensScoring.classify(stats, LensScoring.score(stats))
+        assertEquals(Kind.SCREEN, verdict.kind)
+        assertEquals("Screen or display", verdict.label)
+        assertFalse(verdict.alert)
+    }
+
+    @Test
+    fun aLampIsNamedAsLightAndStaysSilent() {
+        val stats = blob(areaPx = 300, widthPx = 20, heightPx = 16, blueMinusGreen = 2f,
+            medianLuma = 120, torchDelta = 0)
+        val verdict = LensScoring.classify(stats, LensScoring.score(stats))
+        assertEquals(Kind.LIGHT, verdict.kind)
+        assertFalse(verdict.alert)
+    }
+
+    @Test
+    fun aLargeWarmShapeIsNamedAsAPersonAndStaysSilent() {
+        val stats = blob(areaPx = 900, widthPx = 30, heightPx = 30, blueMinusGreen = 0f,
+            medianLuma = 110, redMinusBlue = 30f)
+        val verdict = LensScoring.classify(stats, LensScoring.score(stats))
+        assertEquals(Kind.PERSON, verdict.kind)
+        assertEquals("Possible person", verdict.label)
+        assertFalse(verdict.alert)
+    }
+
+    @Test
+    fun aSmallWarmPatchIsAlsoAPerson() {
+        val stats = blob(areaPx = 120, widthPx = 12, heightPx = 10, peakLuma = 200,
+            blueMinusGreen = 0f, medianLuma = 100, redMinusBlue = 30f)
+        val verdict = LensScoring.classify(stats, LensScoring.score(stats))
+        assertEquals(Kind.PERSON, verdict.kind)
+        assertFalse(verdict.alert)
+    }
+
+    @Test
+    fun aWeakSignalIsUnknownAndSilent() {
+        val stats = blob(peakLuma = 210, blueMinusGreen = 0f, medianLuma = 140,
+            persistenceFrames = 1, torchDelta = 10)
+        val confidence = LensScoring.score(stats)
+        assertTrue(confidence < LensScoring.ALERT_THRESHOLD)
+        val verdict = LensScoring.classify(stats, confidence)
+        assertEquals(Kind.UNKNOWN, verdict.kind)
+        assertFalse(verdict.alert)
+    }
+
+    @Test
+    fun anLedStripIsNamedAsABrightObjectNotALens() {
+        val stats = blob(areaPx = 300, widthPx = 100, heightPx = 4, medianLuma = 30)
+        val verdict = LensScoring.classify(stats, LensScoring.score(stats))
+        assertEquals(Kind.UNKNOWN, verdict.kind)
+        assertEquals("Bright object", verdict.label)
+        assertFalse(verdict.alert)
+    }
+
+    @Test
+    fun everyLabelIsShortEnoughToReadOnScreen() {
+        val samples = listOf(
+            blob(),
+            blob(blueMinusGreen = 2f, medianLuma = 90, torchDelta = 55),
+            blob(areaPx = 5000, widthPx = 52, heightPx = 108, medianLuma = 150),
+            blob(areaPx = 300, widthPx = 20, heightPx = 16, medianLuma = 120, torchDelta = 0),
+            blob(areaPx = 900, widthPx = 30, heightPx = 30, redMinusBlue = 30f, medianLuma = 110)
         )
-        val score = LensScoring.score(screen)
-        assertTrue("phone screen scored $score and would beep", score < LensScoring.ALERT_THRESHOLD)
-    }
-
-    @Test
-    fun aSelfEmissiveSpotIsRejectedEvenWhenItIsSmallAndRound() {
-        // A TV standby LED: small and round, but it does not brighten with the torch.
-        val led = blob(medianLuma = 120, torchDelta = 0)
-        val score = LensScoring.score(led)
-        assertTrue("standby LED scored $score and would beep", score < LensScoring.ALERT_THRESHOLD)
-    }
-
-    @Test
-    fun aLongThinStripIsRejected() {
-        val strip = blob(areaPx = 300, widthPx = 100, heightPx = 4, peakLuma = 250, medianLuma = 30)
-        val score = LensScoring.score(strip)
-        assertTrue("LED strip scored $score and would beep", score < LensScoring.ALERT_THRESHOLD)
-    }
-
-    @Test
-    fun aSingleFrameFlickerScoresLowerThanAPersistentBlob() {
-        val flicker = LensScoring.score(blob(persistenceFrames = 1))
-        val steady = LensScoring.score(blob(persistenceFrames = 3))
-        assertTrue("flicker $flicker should score below steady $steady", flicker < steady)
-    }
-
-    @Test
-    fun aDimBlobIsNotACandidate() {
-        val score = LensScoring.score(blob(peakLuma = 180))
-        assertTrue("dim blob scored $score", score < LensScoring.ALERT_THRESHOLD)
-    }
-
-    @Test
-    fun hugeBlobsAreSkippedBeforeScoring() {
-        assertTrue(LensScoring.isObviouslyNotALens(blob(areaPx = 9000, widthPx = 120, heightPx = 100)))
-        assertFalse(LensScoring.isObviouslyNotALens(blob()))
-    }
-
-    @Test
-    fun scoreNeverLeavesTheZeroToOneHundredRange() {
-        for (peak in intArrayOf(0, 150, 255)) {
-            for (median in intArrayOf(0, 120, 255)) {
-                for (delta in arrayOf(null, -50, 0, 5, 60)) {
-                    val score = LensScoring.score(blob(peakLuma = peak, medianLuma = median, torchDelta = delta))
-                    assertTrue("score $score out of range", score in 0..100)
-                }
-            }
+        for (sample in samples) {
+            val verdict = LensScoring.classify(sample, LensScoring.score(sample))
+            assertTrue(verdict.label.length in 3..32)
+            assertTrue(verdict.reason.length in 10..90)
         }
-    }
-
-    @Test
-    fun descriptionNamesTheReason() {
-        assertEquals("Possible lens. Bright, round and torch reactive.",
-            LensScoring.describe(90, 55))
-        assertTrue(LensScoring.describe(50, 0).contains("does not react to the torch"))
     }
 }

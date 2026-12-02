@@ -1,11 +1,26 @@
 package com.rookjpg.roomsweep.lens
 
+/** What a bright blob most likely is. */
+enum class Kind {
+    CAMERA_LENS,
+    DEVICE_LENS,
+    SCREEN,
+    LIGHT,
+    PERSON,
+    UNKNOWN
+}
+
+/** A human readable verdict for one blob. */
+data class Detection(
+    val kind: Kind,
+    val label: String,
+    val reason: String,
+    val alert: Boolean
+)
+
 /**
- * Shape and brightness measurements for one bright blob found in a frame.
- *
- * This class deliberately has no Android dependencies so the scoring rules can be
- * unit tested on a plain JVM, which is the only way to prove the detector behaves
- * the way it claims without a phone in hand.
+ * Shape and brightness measurements for one bright blob.
+ * Deliberately free of Android types so scoring can be unit tested on a plain JVM.
  */
 data class BlobStats(
     val areaPx: Int,
@@ -17,44 +32,33 @@ data class BlobStats(
     val frameHeight: Int,
     val medianLuma: Int,
     val persistenceFrames: Int,
-    val torchDelta: Int?
+    val torchDelta: Int? = null,
+    val redMinusBlue: Float = 0f
 ) {
-    /** How much of the bounding box the blob actually fills. A circle is about 0.78. */
     val fillRatio: Float
-        get() = if (widthPx <= 0 || heightPx <= 0) 0f
-        else areaPx.toFloat() / (widthPx.toFloat() * heightPx.toFloat())
+        get() = if (widthPx <= 0 || heightPx <= 0) 0f else areaPx.toFloat() / (widthPx * heightPx).toFloat()
 
     val aspect: Float
         get() = if (heightPx <= 0) 99f else widthPx.toFloat() / heightPx.toFloat()
 
     val areaFraction: Float
-        get() = areaPx.toFloat() / (frameWidth.coerceAtLeast(1) * frameHeight.coerceAtLeast(1)).toFloat()
+        get() {
+            val total = frameWidth * frameHeight
+            return if (total <= 0) 0f else areaPx.toFloat() / total.toFloat()
+        }
 }
 
-/**
- * Turns blob measurements into a 0 to 100 confidence score.
- *
- * The rules exist because of how each kind of bright thing behaves:
- *
- * - A camera lens is a small, round, very bright spot. Its glass element reflects
- *   light back at the source, so it gets dramatically brighter when the torch is on
- *   and dim again when it is off.
- * - A phone or TV screen emits its own light. It is large, usually rectangular, and
- *   barely changes when the torch toggles.
- * - A lamp, window or white wall is large and stays bright regardless of the torch.
- * - Noise and specular flicker are bright for one frame and then gone.
- *
- * So size, roundness and the torch differential do most of the work.
- */
 object LensScoring {
 
-    /** Confidence at or above which the app is allowed to beep. */
     const val ALERT_THRESHOLD = 70
+
+    /** Cheap rejection before any scoring work. */
+    fun isObviouslyNotALens(b: BlobStats): Boolean =
+        b.areaFraction > 0.04f || b.widthPx < 2 || b.heightPx < 2
 
     fun score(b: BlobStats): Int {
         var s = 0
 
-        // 1. How bright is it. A real glint clips the sensor.
         s += when {
             b.peakLuma >= 250 -> 28
             b.peakLuma >= 240 -> 22
@@ -63,8 +67,6 @@ object LensScoring {
             else -> -10
         }
 
-        // 2. Roundness. Circles fill about 0.78 of their box. A screen fills nearly
-        //    all of it because it is a rectangle.
         s += when {
             b.fillRatio in 0.45f..0.88f -> 20
             b.fillRatio in 0.25f..0.45f -> 10
@@ -72,33 +74,28 @@ object LensScoring {
             else -> -5
         }
 
-        // 3. Aspect ratio. Lenses are roughly square. LED strips, window frames and
-        //    edges are long and thin.
         s += when {
-            b.aspect in 0.70f..1.45f -> 14
-            b.aspect in 0.45f..0.70f || b.aspect in 1.45f..2.20f -> 6
-            else -> -12
+            b.aspect in 0.7f..1.45f -> 14
+            b.aspect in 0.45f..0.7f -> 6
+            b.aspect in 1.45f..2.2f -> 6
+            // A long thin run of pixels is an LED strip, a window edge or a seam,
+            // never a lens, so it is penalised hard rather than mildly.
+            else -> -30
         }
 
-        // 4. Size. A lens is a small part of the frame unless you are touching it.
-        //    Anything large is a light source, a screen or a reflection of one.
         s += when {
             b.areaFraction <= 0.0015f && b.areaPx >= 4 -> 14
             b.areaFraction <= 0.006f -> 8
-            b.areaFraction <= 0.020f -> -20
+            b.areaFraction <= 0.02f -> 0
             else -> -35
         }
 
-        // 5. Colour cast. Infrared LEDs and many coated lens elements read as violet,
-        //    which means blue sits clearly above green.
         s += when {
             b.blueMinusGreen >= 12f -> 10
             b.blueMinusGreen >= 5f -> 6
             else -> 0
         }
 
-        // 6. Surroundings. IR illumination is seen in a dark room. If the whole frame
-        //    is bright, this is almost certainly ordinary lighting.
         s += when {
             b.medianLuma <= 40 -> 10
             b.medianLuma <= 80 -> 6
@@ -106,38 +103,84 @@ object LensScoring {
             else -> -8
         }
 
-        // 7. Persistence. A real lens stays put across frames. Sensor noise does not.
-        s += (b.persistenceFrames * 6).coerceAtMost(18)
+        s += minOf(18, b.persistenceFrames * 6)
 
-        // 8. Torch differential. This is the strongest single signal we have.
         b.torchDelta?.let { delta ->
             s += when {
                 delta >= 40 -> 24
                 delta >= 20 -> 16
                 delta >= 10 -> 8
                 delta >= 4 -> 0
-                // Barely changed when the torch toggled, so it makes its own light.
                 else -> -40
             }
         }
 
-        // Brightness is a gate, not just a weight. A lens glint clips the sensor, so
-        // something that never gets near white cannot be a candidate however good its
-        // shape is. Without this, a well rounded dim blob could reach the threshold on
-        // shape and persistence alone.
+        // A glint clips the sensor, so something that never nears white cannot qualify.
         val capped = if (b.peakLuma < 200) s.coerceAtMost(40) else s
         return capped.coerceIn(0, 100)
     }
 
-    /** True when a blob is so large it cannot be a lens and is not worth scoring. */
-    fun isObviouslyNotALens(b: BlobStats): Boolean = b.areaFraction > 0.04f
+    /**
+     * Turns measurements into a plain English verdict.
+     *
+     * Only a lens sets alert = true. A screen, a lamp or a person is named on screen
+     * but stays silent, which is what stops the phone beeping at everything bright.
+     */
+    fun classify(b: BlobStats, confidence: Int): Detection {
+        // Anything this big is furniture, a lamp or a screen, never a lens.
+        if (b.areaFraction > 0.02f) {
+            return when {
+                b.redMinusBlue > 18f ->
+                    Detection(Kind.PERSON, "Possible person", "Large warm shape filling the view", false)
+                b.fillRatio > 0.85f ->
+                    Detection(Kind.SCREEN, "Screen or display", "Large solid bright rectangle", false)
+                else ->
+                    Detection(Kind.LIGHT, "Light source", "Large bright area, far too big for a lens", false)
+            }
+        }
 
-    fun describe(confidence: Int, torchDelta: Int?): String = when {
-        confidence >= 85 -> "Possible lens. Bright, round and torch reactive."
-        confidence >= ALERT_THRESHOLD -> "Candidate. Worth a closer look."
-        confidence >= 45 && torchDelta != null && torchDelta < 4 ->
-            "Screen or light source. It does not react to the torch."
-        confidence >= 45 -> "Bright spot, but the shape or size is wrong for a lens."
-        else -> "Clear."
+        // It makes its own light: a lamp, a standby LED, glare off metal.
+        val torch = b.torchDelta
+        if (torch != null && torch < 4) {
+            return Detection(
+                Kind.LIGHT,
+                "Light or reflection",
+                "Unchanged when the torch pulsed, so it is not reflecting the torch",
+                false
+            )
+        }
+
+        // Warm skin tones, bigger than a lens, not clipped white.
+        if (b.redMinusBlue > 22f && b.areaFraction > 0.004f && b.peakLuma < 250) {
+            return Detection(Kind.PERSON, "Possible person", "Warm skin toned area, not a glass glint", false)
+        }
+
+        val round = b.fillRatio in 0.35f..0.9f && b.aspect in 0.6f..1.7f
+        if (!round) {
+            return Detection(Kind.UNKNOWN, "Bright object", "Reflective, but the wrong shape for a lens", false)
+        }
+
+        if (confidence < ALERT_THRESHOLD) {
+            return Detection(Kind.UNKNOWN, "Something bright", "Weak signal, move closer to check it", false)
+        }
+
+        // Two kinds of lens look almost identical. Cameras usually sit in a dark room
+        // ringed with infrared LEDs, which read as a violet tint. A phone or laptop
+        // lens is normally in a lit room with a screen nearby.
+        return if (b.blueMinusGreen >= 8f || b.medianLuma <= 50) {
+            Detection(
+                Kind.CAMERA_LENS,
+                "Possible camera lens",
+                "Small round glint with an infrared tint in a dark room",
+                true
+            )
+        } else {
+            Detection(
+                Kind.DEVICE_LENS,
+                "Phone or device lens",
+                "Small round glass glint, most likely a phone, laptop or tablet camera",
+                true
+            )
+        }
     }
 }

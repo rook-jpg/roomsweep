@@ -285,12 +285,21 @@ class MainActivity : ComponentActivity() {
 
     private fun onLensResult(result: LensResult) {
         val now = SystemClock.elapsedRealtime()
-        mainHandler.post { overlay.update(result.box, result.confidence, rotationDegrees()) }
+        mainHandler.post {
+            overlay.update(result.box, result.confidence, result.label, rotationDegrees())
+        }
 
-        if (result.box == null || result.confidence < threshold) {
+        // Only a lens earns a beep. A screen, a lamp or a person is named on the
+        // status line and left alone.
+        if (!result.alert || result.box == null || result.confidence < threshold) {
             if (now - lastStatusAt > 700L) {
                 lastStatusAt = now
-                mainHandler.post { status(result.label, muted) }
+                val text = if (result.box == null) {
+                    result.label
+                } else {
+                    "${result.label} ${result.confidence}%"
+                }
+                mainHandler.post { status(text, muted) }
             }
             return
         }
@@ -303,8 +312,9 @@ class MainActivity : ComponentActivity() {
         if (result.confidence >= 85) alerts.pulse() else alerts.beep()
         val colour = if (result.confidence >= 85) alertColor else warnColor
         mainHandler.post {
-            status("${result.confidence}%  ${result.label}", colour)
-            appendLog("${result.confidence}%  ${result.detail}")
+            status("${result.label}  ${result.confidence}%", colour)
+            appendLog("${result.label} ${result.confidence}%  ${result.reason}")
+            appendLog("   ${result.detail}")
         }
     }
 
@@ -391,9 +401,11 @@ class MainActivity : ComponentActivity() {
             status("Not on a Wi-Fi network.", warnColor)
             return
         }
+        val myAddress = LanScanner.localIpv4()
         scanning = true
-        status("Scanning the local network. This can take a minute.", muted)
-        appendLog("network scan started")
+        status("Your address is $myAddress. Scanning this network.", muted)
+        appendLog("your address: $myAddress")
+        appendLog("scanning ${LanScanner.subnetPrefix(myAddress.orEmpty())}.0/24")
         networkExecutor.execute {
             val findings = LanScanner.scan { checked, total ->
                 if (checked % 50 == 0 || checked == total) {
@@ -405,10 +417,16 @@ class MainActivity : ComponentActivity() {
             mainHandler.post {
                 scanning = false
                 if (findings.isEmpty()) {
-                    status("No device answered on camera ports.", muted)
-                    appendLog("network scan finished: nothing found")
+                    status("No device answered on the probed ports.", muted)
+                    appendLog("nothing answered on this network")
                 } else {
-                    status("${findings.size} device(s) answered. See the list.", warnColor)
+                    val cameras = findings.count { it.likelyCamera }
+                    val headline = if (cameras > 0) {
+                        "$cameras camera like device(s) found. See the list."
+                    } else {
+                        "${findings.size} device(s) answered, none look like a camera."
+                    }
+                    status(headline, if (cameras > 0) warnColor else muted)
                     findings.forEach { appendLog(it.describe()) }
                     alerts.doubleBeep()
                 }
