@@ -7,6 +7,11 @@ and RoomSweep beeps and buzzes when something in the view looks like a lens.
 Android app, Kotlin, no accounts, no analytics, no network permission used for
 tracking. It works offline.
 
+![RoomSweep on a phone, a glass glint read as a device lens at 88 percent](assets/roomsweep-1.2.jpg)
+
+*Version 1.2 on a phone. The log line is a real reading: peak brightness 253,
+64% fill, seen in 2 frames, 88% confidence.*
+
 ---
 
 ## Start with the honest part
