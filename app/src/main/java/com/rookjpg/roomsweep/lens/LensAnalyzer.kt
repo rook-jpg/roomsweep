@@ -99,8 +99,43 @@ class LensAnalyzer(
             previousLuma = luma
             previousTorchOn = torchOn
 
+            // A ring of small dots around a dark centre is the night vision
+            // camera signature. Check for it before the single blob path, because
+            // each dot on its own is too small to score well.
+            val ring = RingDetector.find(
+                blobs.map {
+                    Dot(
+                        x = ((it.left + it.right) / 2f) / w,
+                        y = ((it.top + it.bottom) / 2f) / h,
+                        areaPx = it.area,
+                        peakLuma = it.peak
+                    )
+                }
+            )
+
             val chosen = best
-            if (chosen == null) {
+            if (ring != null) {
+                onResult(
+                    LensResult(
+                        confidence = ring.confidence,
+                        box = RectF(
+                            ring.centreX - ring.radius,
+                            ring.centreY - ring.radius,
+                            ring.centreX + ring.radius,
+                            ring.centreY + ring.radius
+                        ),
+                        label = "Infrared LED ring",
+                        reason = ring.dots.toString() +
+                            " small lights in a circle around a dark centre, which is the " +
+                            "pattern of a night vision camera",
+                        detail = "ring dots=${ring.dots} radius=${(ring.radius * 100).toInt()}% " +
+                            "spread=${(ring.spread * 100).toInt()}%",
+                        alert = true,
+                        torchOn = torchOn,
+                        blobCount = blobs.size
+                    )
+                )
+            } else if (chosen == null) {
                 onResult(
                     LensResult(
                         confidence = 0,

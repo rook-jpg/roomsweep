@@ -112,6 +112,7 @@ with a confidence number. Only the two lens labels beep.
 
 | Label | What it means | Beeps |
 | :--- | :--- | :--- |
+| Infrared LED ring | several small dots in a circle around a dark centre | yes |
 | Possible camera lens | small round glint, infrared tint, dark room | yes |
 | Phone or device lens | small round glint in a lit room | yes |
 | Screen or display | large solid bright rectangle | no |
@@ -148,6 +149,40 @@ on, so those addresses are flagged as camera like. This only finds cameras on th
 same network as you. A camera on its own mobile connection or a hidden recorder
 with the radio off will never appear here.
 
+## The problem it was missing, and the fix in 1.3
+
+Every optical detector in this space fights the same thing. A single lens glint is
+one or two millimetres wide, so at any distance it looks exactly like a glossy
+button, a screw head or a chip of glass. The LAPD paper on smartphone spy camera
+detection calls out that reflection confusion directly, and the counter espionage
+literature warns that false positives are worse than no tool at all, because they
+buy you false confidence.
+
+RoomSweep 1.2 had that flaw in a specific form. It scored bright blobs one at a
+time. But a night vision camera does not present as one blob. It carries a ring of
+infrared LEDs around the lens, so through a phone sensor it looks like several
+small dots with a dark hole in the middle. Each dot is tiny, scores low, and got
+dismissed as noise. The signature was being thrown away.
+
+1.3 looks at the arrangement instead of the points. `RingDetector` groups small
+bright dots and checks four things:
+
+1. At least five dots, and similar sizes, because they come from one array.
+2. All of them on a circle within 20% of the mean radius.
+3. The dots wrap at least 240 degrees around the centre, so a row of lights or a
+   half arc is rejected.
+4. The circle sits in the frame at a believable size, not a dot cluster and not
+   half the room.
+
+When that passes it reports `Infrared LED ring` at high confidence. This helps
+twice over: a ring of six dots is far more visible than any one of them, so range
+improves, and random lights in a room do not form circles around a dark centre, so
+false positives drop.
+
+The tradeoff: the check wants to see the ring roughly face on. Look at a ring from
+a steep angle and it becomes an ellipse, which the circle test will reject. Sweep
+with the phone pointed fairly straight at surfaces.
+
 ## What it will not do
 
 - It will not find a camera behind a wall, inside a mirror, or in a sealed object
@@ -165,7 +200,7 @@ A **debug APK is built and attached to the release**:
 
 https://github.com/rook-jpg/roomsweep/releases/latest
 
-Download `roomsweep-1.2-debug.apk`, open it on the phone, allow that one app to
+Download `roomsweep-1.3-debug.apk`, open it on the phone, allow that one app to
 install unknown apps, and install. Debug builds carry the `.debug` suffix on the
 package name so they can sit next to a release build without conflicting.
 
@@ -297,18 +332,18 @@ Following the required summary format from the Android APK skillset:
 | :--- | :--- |
 | App name | RoomSweep |
 | Package / application ID | `com.rookjpg.roomsweep` (debug builds add `.debug`) |
-| Version | 1.2 (versionCode 3) |
+| Version | 1.3 (versionCode 4) |
 | Minimum Android version | 7.0, API 24 |
 | Build type | debug, and release when you supply your own key |
 | Artifact | APK, built and verified, attached to the GitHub release |
-| Artifact path | `app/build/outputs/apk/debug/app-debug.apk`, 4.7 MB, `roomsweep-1.1-debug.apk` in the release |
+| Artifact path | `app/build/outputs/apk/debug/app-debug.apk`, 4.7 MB, `roomsweep-1.3-debug.apk` in the release |
 | Build result | `BUILD SUCCESSFUL` with JDK 17, AGP 9.1.1, Gradle 9.3.1, build-tools 36.1.0, compileSdk 36.1 |
 | Device / emulator test | **Not performed.** No phone or emulator was available, so launch stability and the sensor behaviour on real hardware are unverified |
 | Permissions requested | CAMERA, INTERNET, VIBRATE |
 | Known limitations | See the section above |
 | Install steps | See "Install on a phone" above |
 
-The unit tests (13 of them, all passing) cover the network helper and the lens
+The unit tests (28 of them, all passing) cover the network helper, the lens
 scoring rules. The scoring tests are the interesting ones: they assert that a
 phone screen, a standby LED, an LED strip and a dim blob are all rejected, and
 that an IR lens and a torch reactive glint both clear the threshold. What they
