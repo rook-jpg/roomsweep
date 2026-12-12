@@ -310,6 +310,23 @@ app/src/main/java/com/rookjpg/roomsweep/
 app/src/test/java/com/rookjpg/roomsweep/LanScannerTest.kt
 ```
 
+## Version history
+
+Every release stays published, with its APK, because the failures are the useful
+part. Version 1.0 is still downloadable: it is the version that proved a single
+brightness threshold cannot work, and pretending it never existed would hide the
+only real evidence that the later versions do.
+
+| Version | Date | What changed | What it fixed |
+| :--- | :--- | :--- | :--- |
+| 1.0 | 30 Nov 2026 | First build. One fixed brightness cutoff. | Nothing yet. It beeped at phone screens and lamps, and missed cameras. |
+| 1.1 | 1 Dec 2026 | Eight point scoring, torch pulse differential, sensitivity control. | Screens, standby LEDs and LED strips stop beeping. |
+| 1.2 | 2 Dec 2026 | Plain English labels. Only lens labels beep. Network addresses and device guesses. | You can read what it sees, and a beep means a lens rather than anything bright. |
+| 1.3 | 10 Dec 2026 | Infrared LED ring detection. | Finds night vision cameras that 1.2 scored as individual noise dots. |
+
+Older APKs are kept for a practical reason too: if a new build behaves worse on
+your phone, you can go back to the one that worked without waiting for a fix.
+
 ## Known limitations
 
 - The candidate box is approximate. It accounts for 90 degree sensor rotation,
